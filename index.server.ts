@@ -1,6 +1,5 @@
 import path from "node:path";
 import type { PaseoApi } from "@getpaseo/client";
-import type { PluginHookAgent } from "@getpaseo/plugin/server";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { ActivityWatchClient, type EditorActivityData } from "./server/activitywatch";
 import {
@@ -10,8 +9,6 @@ import {
   sanitizeLabel,
 } from "./server/language";
 
-const HEARTBEAT_INTERVAL_MS = 20_000;
-const HEARTBEAT_PULSETIME_SECONDS = 45;
 const METADATA_CACHE_TTL_MS = 60_000;
 
 interface WorkspaceInfo {
@@ -20,29 +17,17 @@ interface WorkspaceInfo {
   rootPath: string;
 }
 
-interface ActiveAgentState {
-  agentId: string;
-  workspaceId: string | null;
-  cwd: string;
-  provider: string;
-  title: string | null;
-  lastActiveAt: number;
-  data: EditorActivityData;
-}
-
-interface LastKnownFile {
-  file: string;
-  language: string | null;
+interface ActiveTurn {
+  startedAtMs: number;
 }
 
 export default function contribute(server: PluginServerContext) {
   const aw = new ActivityWatchClient();
-  const activeAgents = new Map<string, ActiveAgentState>();
-  const lastFileByAgent = new Map<string, LastKnownFile>();
+  const activeTurns = new Map<string, ActiveTurn>();
   const workspaceCache = new Map<string, WorkspaceInfo>();
   let projectRoots: Array<{ name: string; rootPath: string }> = [];
   let metadataCacheExpiresAt = 0;
-  let timer: ReturnType<typeof setInterval> | null = null;
+  let lastRecordedEndMs = 0;
   let disposed = false;
 
   async function refreshMetadata(paseo: PaseoApi, force = false): Promise<void> {
@@ -121,129 +106,67 @@ export default function contribute(server: PluginServerContext) {
     return resolveProjectFromCwd(cwd);
   }
 
-  async function buildActivityData(
-    paseo: PaseoApi,
-    agent: PluginHookAgent,
-  ): Promise<{ data: EditorActivityData; rootPath: string }> {
-    const info = await resolveWorkspaceInfo(paseo, agent.workspaceId, agent.cwd);
-    const rootPath = info.rootPath || agent.cwd;
-    const lastKnown = lastFileByAgent.get(agent.id);
-
-    const file =
-      lastKnown?.file ||
-      sanitizeLabel(info.name || agent.title || `${info.project}-${agent.provider}`, info.project);
-    const language = lastKnown?.language || (rootPath ? detectWorkspaceLanguage(rootPath) : "unknown");
-
-    return {
-      data: {
-        file,
-        project: info.project,
-        language,
-      },
-      rootPath,
-    };
-  }
-
-  function ensureTimer(): void {
-    if (disposed || timer) return;
-    timer = setInterval(() => {
-      void flushMostRecentHeartbeat();
-    }, HEARTBEAT_INTERVAL_MS);
-    timer.unref?.();
-  }
-
-  function stopTimerIfIdle(): void {
-    if (activeAgents.size === 0 && timer) {
-      clearInterval(timer);
-      timer = null;
-    }
-  }
-
-  async function flushMostRecentHeartbeat(): Promise<void> {
-    if (disposed || activeAgents.size === 0) {
-      stopTimerIfIdle();
-      return;
-    }
-
-    let latest: ActiveAgentState | null = null;
-    for (const state of activeAgents.values()) {
-      if (!latest || state.lastActiveAt > latest.lastActiveAt) {
-        latest = state;
-      }
-    }
-    if (!latest) return;
-
-    await aw.sendHeartbeat(latest.data, HEARTBEAT_PULSETIME_SECONDS);
-  }
-
-  async function markAgentActive(paseo: PaseoApi, agent: PluginHookAgent): Promise<void> {
-    if (disposed || agent.background) return;
-
-    const { data } = await buildActivityData(paseo, agent);
-    activeAgents.set(agent.id, {
-      agentId: agent.id,
-      workspaceId: agent.workspaceId,
-      cwd: agent.cwd,
-      provider: agent.provider,
-      title: agent.title,
-      lastActiveAt: Date.now(),
-      data,
-    });
-
-    ensureTimer();
-    await aw.sendHeartbeat(data, HEARTBEAT_PULSETIME_SECONDS);
-  }
-
   function invalidateMetadata(): void {
     metadataCacheExpiresAt = 0;
   }
 
   const cleanups = [
-    server.addHook("agent.turn.before", async ({ agent }, { paseo }) => {
-      await markAgentActive(paseo, agent);
-    }),
-
-    server.addHook("agent.permission.before", async ({ agent }, { paseo }) => {
-      await markAgentActive(paseo, agent);
+    server.addHook("agent.turn.before", async ({ agent }) => {
+      if (disposed || agent.background) return;
+      activeTurns.set(agent.id, { startedAtMs: Date.now() });
     }),
 
     server.addHook("agent.turn.after", async ({ agent, turnId }, { paseo }) => {
       if (disposed || agent.background) return;
 
+      const endedAtMs = Date.now();
+      const turn = activeTurns.get(agent.id);
+      activeTurns.delete(agent.id);
+      if (!turn) return;
+
+      // Trim any overlap with an already-recorded turn so parallel turns do not double-count.
+      const effectiveStartMs = Math.max(turn.startedAtMs, lastRecordedEndMs);
+      if (endedAtMs <= effectiveStartMs) return;
+
       const info = await resolveWorkspaceInfo(paseo, agent.workspaceId, agent.cwd);
       const rootPath = info.rootPath || agent.cwd;
 
+      let touchedFile: { file: string; language: string | null } | null = null;
       try {
         const timeline = await paseo.agents.ref(agent.id).timeline.refetch({
           direction: "tail",
           limit: 1,
           wholeTurns: true,
         });
-        const detected = extractLatestFileFromTimeline(timeline.entries, turnId, rootPath);
-        if (detected) {
-          lastFileByAgent.set(agent.id, detected);
-        }
+        touchedFile = extractLatestFileFromTimeline(timeline.entries, turnId, rootPath);
       } catch {
-        // Turn timeline may already be closed or unavailable; fall back to cached/workspace data.
+        // Turn timeline may already be closed or unavailable; fall back to workspace metadata.
       }
 
-      const { data } = await buildActivityData(paseo, agent);
-      await aw.sendHeartbeat(data, HEARTBEAT_PULSETIME_SECONDS);
+      const data: EditorActivityData = {
+        file:
+          touchedFile?.file ||
+          sanitizeLabel(info.name || agent.title || `${info.project}-${agent.provider}`, info.project),
+        project: info.project,
+        language: touchedFile?.language || (rootPath ? detectWorkspaceLanguage(rootPath) : "unknown"),
+      };
 
-      activeAgents.delete(agent.id);
-      stopTimerIfIdle();
+      const sent = await aw.sendEvent(
+        data,
+        new Date(effectiveStartMs),
+        (endedAtMs - effectiveStartMs) / 1000,
+      );
+      if (sent && endedAtMs > lastRecordedEndMs) {
+        lastRecordedEndMs = endedAtMs;
+      }
     }),
 
     server.addHook("agent.close.after", async ({ agent }) => {
-      activeAgents.delete(agent.id);
-      lastFileByAgent.delete(agent.id);
-      stopTimerIfIdle();
+      activeTurns.delete(agent.id);
     }),
 
     server.addHook("agent.archive.after", async ({ agent }) => {
-      activeAgents.delete(agent.id);
-      lastFileByAgent.delete(agent.id);
-      stopTimerIfIdle();
+      activeTurns.delete(agent.id);
     }),
 
     server.addHook("workspace.create.after", async () => {
@@ -257,18 +180,13 @@ export default function contribute(server: PluginServerContext) {
 
   // Ensure the ActivityWatch bucket exists at startup so the Editor tab recognizes it right away.
   void aw.ensureBucket().catch(() => {
-    // Retried lazily on the next heartbeat when ActivityWatch becomes reachable.
+    // Retried lazily on the next event when ActivityWatch becomes reachable.
   });
 
   return () => {
     disposed = true;
     for (const stop of cleanups) stop();
-    if (timer) {
-      clearInterval(timer);
-      timer = null;
-    }
-    activeAgents.clear();
-    lastFileByAgent.clear();
+    activeTurns.clear();
     workspaceCache.clear();
     clearLanguageCache();
   };

@@ -1,14 +1,14 @@
 # ActivityWatch Watcher
 
-A lightweight server-only Paseo plugin that sends `app.editor.activity` heartbeats to a local [ActivityWatch](https://activitywatch.net/) server so the **Editor** dashboard panels populate with Paseo projects, active files, and detected languages.
+A lightweight server-only Paseo plugin that sends `app.editor.activity` events to a local [ActivityWatch](https://activitywatch.net/) server so the **Editor** dashboard panels populate with Paseo projects, active files, and detected languages.
 
 ## How it works
 
 - Creates a dedicated bucket `aw-watcher-paseo_<hostname>` with event type `app.editor.activity` so ActivityWatch's **Top Editor Files / Projects / Languages** panels pick it up alongside editor watchers such as `aw-watcher-vscode`.
+- Does not carry over the previous turn's file into a new turn. When a turn finishes (`agent.turn.after`), it posts one event spanning that turn's duration, trimming any overlap with already-recorded parallel turns to avoid double-counting.
 - Resolves `project` from Paseo's project metadata (`projectCustomName || projectDisplayName`), falling back to the directory name when a workspace has no project.
-- Extracts touched files from the turn timeline on `agent.turn.after` (`edit`, `write`, `read`, and structured file-path tool calls), normalizing paths relative to the workspace root.
+- Extracts touched files from the completed turn timeline (`edit`, `write`, `read`, and structured file-path tool calls), normalizing paths relative to the workspace root. Pure chat turns without file tool calls fall back to the workspace title or `<project>-<provider>`.
 - Detects `language` from the touched file extension, or falls back to a bounded scan of the workspace directory (cached for 5 minutes).
-- Sends one heartbeat every 20 seconds (`pulsetime=45s`) while interactive agent turns are active, tracking only the most recently active agent to avoid double-counting parallel turns.
 - Skips background helper agents (`background: true`).
 
 ## Install

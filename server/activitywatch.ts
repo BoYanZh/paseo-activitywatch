@@ -69,44 +69,39 @@ export class ActivityWatchClient {
     throw new Error(`create bucket ${bucketId} returned HTTP ${res.status}`);
   }
 
-  async sendHeartbeat(
+  async sendEvent(
     data: EditorActivityData,
-    pulsetimeSeconds: number,
-    timestamp = new Date(),
+    timestamp: Date,
+    durationSeconds: number,
   ): Promise<boolean> {
     try {
       let bucketId = await this.ensureBucket();
       if (!bucketId) return false;
 
-      const url = `${this.baseUrl}/api/0/buckets/${encodeURIComponent(bucketId)}/heartbeat?pulsetime=${encodeURIComponent(String(pulsetimeSeconds))}`;
       const body = JSON.stringify({
         timestamp: timestamp.toISOString(),
-        duration: 0,
+        duration: Math.max(0, Number(durationSeconds.toFixed(3))),
         data,
       });
 
-      let res = await fetch(url, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body,
-        signal: AbortSignal.timeout(this.timeoutMs),
-      });
-
-      if (res.status === 404) {
-        this.bucketReady = false;
-        bucketId = await this.ensureBucket();
-        if (!bucketId) return false;
-        const retryUrl = `${this.baseUrl}/api/0/buckets/${encodeURIComponent(bucketId)}/heartbeat?pulsetime=${encodeURIComponent(String(pulsetimeSeconds))}`;
-        res = await fetch(retryUrl, {
+      const post = (id: string) =>
+        fetch(`${this.baseUrl}/api/0/buckets/${encodeURIComponent(id)}/events`, {
           method: "POST",
           headers: { "content-type": "application/json" },
           body,
           signal: AbortSignal.timeout(this.timeoutMs),
         });
+
+      let res = await post(bucketId);
+      if (res.status === 404) {
+        this.bucketReady = false;
+        bucketId = await this.ensureBucket();
+        if (!bucketId) return false;
+        res = await post(bucketId);
       }
 
       if (!res.ok) {
-        throw new Error(`heartbeat HTTP ${res.status}`);
+        throw new Error(`event HTTP ${res.status}`);
       }
 
       this.lastErrorLogAt = 0;

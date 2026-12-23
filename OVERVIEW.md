@@ -1,12 +1,12 @@
 # ActivityWatch Watcher
 
-Reports interactive Paseo agent activity to a local ActivityWatch server as `app.editor.activity` heartbeats so the Editor dashboard panels populate with Paseo projects, active files, and detected languages.
+Reports interactive Paseo agent activity to a local ActivityWatch server as `app.editor.activity` events so the Editor dashboard panels populate with Paseo projects, touched files, and detected languages.
 
 ## How it works
 
-When an interactive agent turn runs, the plugin resolves the Paseo project name for the workspace, inspects the turn timeline for touched files (`edit`, `write`, `read`, and structured file-path tool calls), and detects the language from the file extension or a bounded scan of the workspace directory. While one or more interactive turns are active, it sends one heartbeat every 20 seconds (45-second pulsetime) for the most recently active agent to avoid double-counting parallel turns.
+Each interactive turn starts clean without carrying over the previous turn's file. When the turn finishes (`agent.turn.after`), the plugin resolves the Paseo project name for the workspace, inspects that turn's timeline for touched files (`edit`, `write`, `read`, and structured file-path tool calls), detects the language from the file extension or a bounded scan of the workspace directory, and posts one event for the turn duration. Overlapping parallel turns are trimmed against the latest recorded end time to avoid double-counting.
 
-Heartbeats are written to a dedicated bucket named `aw-watcher-paseo_<hostname>` with event type `app.editor.activity`.
+Events are written to a dedicated bucket named `aw-watcher-paseo_<hostname>` with event type `app.editor.activity`.
 
 ## Setup
 
@@ -16,6 +16,6 @@ Heartbeats are written to a dedicated bucket named `aw-watcher-paseo_<hostname>`
 
 ## Data and limits
 
-- Reads workspace/project metadata and the latest turn timeline on `agent.turn.after` from the local Paseo daemon, and scans workspace directory entries (bounded depth and file count) when no touched file is available yet.
+- Reads workspace/project metadata and the latest turn timeline on `agent.turn.after` from the local Paseo daemon, and scans workspace directory entries (bounded depth and file count) when no touched file is available for the turn.
 - Sends `{ file, project, language }` event payloads only to the configured local ActivityWatch endpoint.
 - Skips background helper agents (`background: true`).

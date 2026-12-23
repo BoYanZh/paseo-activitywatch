@@ -1,0 +1,9 @@
+{
+  "id": "paseo-activitywatch",
+  "name": "ActivityWatch Watcher",
+  "description": "Sends Paseo project, file, and language heartbeats to a local ActivityWatch server.",
+  "media": [],
+  "requirements": {
+    "paseo": ">=0.22.3"
+  }
+}

@@ -127,6 +127,22 @@ const WORKSPACE_SCAN_MAX_DEPTH = 3;
 const WORKSPACE_SCAN_MAX_FILES = 300;
 const WORKSPACE_LANG_CACHE_TTL_MS = 5 * 60_000;
 const FILE_PATH_KEYS = ["filePath", "file_path", "TargetFile", "path", "file", "notebook_path"];
+const IGNORED_SHELL_EXTENSIONS = new Set([".log", ".tmp", ".bak", ".lock"]);
+
+const SHELL_WRITE_PATTERNS: readonly RegExp[] = [
+  /\b(?:Set-Content|Add-Content|Out-File)\b(?:\s+-(?:LiteralPath|Path|FilePath))?\s+(?:"([^"]+)"|'([^']+)'|([^\s;|&'"()]+))/gi,
+  /\bPath\(\s*(?:"([^"]+)"|'([^']+)')\s*\)/g,
+  /\bopen\(\s*(?:"([^"]+)"|'([^']+)')\s*,\s*["'][wa]/g,
+  /\bsed\s+-i(?:\S*)\s+(?:'[^']*'|"[^"]*"|\S+)\s+(?:"([^"]+)"|'([^']+)'|([^\s;|&'"()]+))/g,
+  /\btee(?:\s+-a)?\s+(?:"([^"]+)"|'([^']+)'|([^\s;|&'"()]+))/g,
+  /(?:^|[\s;|&])>{1,2}\s*(?:"([^"]+)"|'([^']+)'|([^\s;|&'"()]+))/g,
+];
+
+const SHELL_READ_PATTERNS: readonly RegExp[] = [
+  /\b(?:Get-Content|gc|cat|head|tail|bat|less|nl)\b(?:\s+-(?:LiteralPath|Path|FilePath|n|c|First|Last|Skip|Tail|TotalCount)\s+\S+)*\s+(?:"([^"]+)"|'([^']+)'|([^\s;|&'"()]+))/gi,
+];
+
+const GIT_DIFF_STAT_LINE_RE = /^\s*([^\s|][^|]*?)\s+\|\s+\d+\s+[+-]+\s*$/gm;
 
 interface CachedLanguage {
   language: string;
@@ -252,7 +268,9 @@ export function extractLatestFileFromTimeline(
   turnId: string | null,
   rootDir: string | null,
 ): DetectedFile | null {
-  const relevant = turnId ? entries.filter((entry) => entry.turnId === turnId) : entries;
+  const hasAnyTurnId = entries.some((entry) => Boolean(entry.turnId));
+  const relevant =
+    turnId && hasAnyTurnId ? entries.filter((entry) => entry.turnId === turnId) : entries;
   let latestWrite: DetectedFile | null = null;
   let latestRead: DetectedFile | null = null;
 
@@ -294,6 +312,11 @@ function extractToolCallFile(
   if (type === "read" && typeof record.filePath === "string") {
     return { filePath: record.filePath, isWrite: false };
   }
+  if (type === "shell") {
+    const command = typeof record.command === "string" ? record.command : "";
+    const output = typeof record.output === "string" ? record.output : "";
+    return extractFileFromShell(command, output);
+  }
   if (type === "unknown" && record.input && typeof record.input === "object") {
     const input = record.input as Record<string, unknown>;
     for (const key of FILE_PATH_KEYS) {
@@ -307,16 +330,81 @@ function extractToolCallFile(
   return null;
 }
 
+function extractFileFromShell(
+  command: string,
+  output: string,
+): { filePath: string; isWrite: boolean } | null {
+  const fromWrite = findLastShellMatch(command, SHELL_WRITE_PATTERNS);
+  if (fromWrite) {
+    return { filePath: fromWrite, isWrite: true };
+  }
+
+  const fromDiffStat = findLastGitDiffStatFile(output);
+  if (fromDiffStat) {
+    return { filePath: fromDiffStat, isWrite: true };
+  }
+
+  const fromRead = findLastShellMatch(command, SHELL_READ_PATTERNS);
+  if (fromRead) {
+    return { filePath: fromRead, isWrite: false };
+  }
+
+  return null;
+}
+
+function findLastShellMatch(text: string, patterns: readonly RegExp[]): string | null {
+  if (!text) return null;
+  let last: string | null = null;
+  let lastIndex = -1;
+
+  for (const pattern of patterns) {
+    pattern.lastIndex = 0;
+    let match: RegExpExecArray | null;
+    while ((match = pattern.exec(text)) !== null) {
+      const raw = match[1] ?? match[2] ?? match[3] ?? "";
+      const candidate = cleanShellCandidate(raw);
+      if (candidate && match.index >= lastIndex) {
+        last = candidate;
+        lastIndex = match.index;
+      }
+    }
+  }
+
+  return last;
+}
+
+function findLastGitDiffStatFile(output: string): string | null {
+  if (!output) return null;
+  let last: string | null = null;
+  GIT_DIFF_STAT_LINE_RE.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = GIT_DIFF_STAT_LINE_RE.exec(output)) !== null) {
+    const candidate = cleanShellCandidate(match[1] ?? "");
+    if (candidate) {
+      last = candidate;
+    }
+  }
+  return last;
+}
+
+function cleanShellCandidate(raw: string): string | null {
+  const cleaned = raw.trim().replace(/^["']|["']$/g, "").replace(/[),;]+$/, "");
+  if (!cleaned || cleaned.startsWith("-") || cleaned.startsWith("$")) return null;
+  if (/^[a-z]+:\/\//i.test(cleaned) && !/^file:\/\//i.test(cleaned)) return null;
+  if (/[*?\n\r<>|]/.test(cleaned)) return null;
+  if (!looksLikeFilePath(cleaned)) return null;
+
+  const ext = path.extname(cleaned).toLowerCase();
+  if (IGNORED_SHELL_EXTENSIONS.has(ext)) return null;
+  if (!detectLanguageForFile(cleaned)) return null;
+
+  return cleaned;
+}
+
 function looksLikeFilePath(value: string): boolean {
   const trimmed = value.trim();
   if (!trimmed || trimmed.length > 260 || trimmed.includes("\n")) return false;
   return Boolean(path.extname(trimmed)) || trimmed.includes("/") || trimmed.includes("\\");
-}
-
-export function sanitizeLabel(value: string, fallback = "paseo"): string {
-  const cleaned = value.replace(/[\\/]+/g, "-").replace(/\s+/g, " ").trim();
-  if (!cleaned) return fallback;
-  return cleaned.length > 80 ? `${cleaned.slice(0, 77)}...` : cleaned;
 }
 
 export function clearLanguageCache(): void {

@@ -6,7 +6,6 @@ import {
   clearLanguageCache,
   detectWorkspaceLanguage,
   extractLatestFileFromTimeline,
-  sanitizeLabel,
 } from "./server/language";
 
 const METADATA_CACHE_TTL_MS = 60_000;
@@ -143,12 +142,12 @@ export default function contribute(server: PluginServerContext) {
         // Turn timeline may already be closed or unavailable; fall back to workspace metadata.
       }
 
+      if (!touchedFile) return;
+
       const data: EditorActivityData = {
-        file:
-          touchedFile?.file ||
-          sanitizeLabel(info.name || agent.title || `${info.project}-${agent.provider}`, info.project),
+        file: touchedFile.file,
         project: info.project,
-        language: touchedFile?.language || (rootPath ? detectWorkspaceLanguage(rootPath) : "unknown"),
+        language: touchedFile.language || (rootPath ? detectWorkspaceLanguage(rootPath) : "unknown"),
       };
 
       const sent = await aw.sendEvent(

@@ -7,7 +7,7 @@ A lightweight server-only Paseo plugin that sends `app.editor.activity` events t
 - Creates a dedicated bucket `aw-watcher-paseo_<hostname>` with event type `app.editor.activity` so ActivityWatch's **Top Editor Files / Projects / Languages** panels pick it up alongside editor watchers such as `aw-watcher-vscode`.
 - Does not carry over the previous turn's file into a new turn. When a turn finishes (`agent.turn.after`), it posts one event spanning that turn's duration, trimming any overlap with already-recorded parallel turns to avoid double-counting.
 - Resolves `project` from Paseo's project metadata (`projectCustomName || projectDisplayName`), falling back to the directory name when a workspace has no project.
-- Extracts touched files from the completed turn timeline (`edit`, `write`, `read`, and structured file-path tool calls), normalizing paths relative to the workspace root. Pure chat turns without file tool calls fall back to the workspace title or `<project>-<provider>`.
+- Extracts touched files from the completed turn timeline (`edit`, `write`, `read`, structured file-path tool calls, and common shell read/write or `git diff --stat` patterns used by providers such as Codex), normalizing paths relative to the workspace root. Turns without a detected file are skipped instead of writing workspace titles into `file`.
 - Detects `language` from the touched file extension, or falls back to a bounded scan of the workspace directory (cached for 5 minutes).
 - Skips background helper agents (`background: true`).
 

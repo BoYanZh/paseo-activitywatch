@@ -4,7 +4,7 @@ Reports interactive Paseo agent activity to a local ActivityWatch server as `app
 
 ## How it works
 
-Each interactive turn starts clean without carrying over the previous turn's file. When the turn finishes (`agent.turn.after`), the plugin resolves the Paseo project name for the workspace, inspects that turn's timeline for touched files (`edit`, `write`, `read`, and structured file-path tool calls), detects the language from the file extension or a bounded scan of the workspace directory, and posts one event for the turn duration. Overlapping parallel turns are trimmed against the latest recorded end time to avoid double-counting.
+Each interactive turn starts clean without carrying over the previous turn's file. When the turn finishes (`agent.turn.after`), the plugin resolves the Paseo project name for the workspace, inspects that turn's timeline for touched files (`edit`, `write`, `read`, structured file-path tool calls, and common shell read/write or `git diff --stat` patterns used by providers such as Codex), detects the language from the file extension or a bounded scan of the workspace directory, and posts one event for the turn duration. Turns with no detected file are skipped so workspace titles do not appear in Top Editor Files. Overlapping parallel turns are trimmed against the latest recorded end time to avoid double-counting.
 
 Events are written to a dedicated bucket named `aw-watcher-paseo_<hostname>` with event type `app.editor.activity`.
 

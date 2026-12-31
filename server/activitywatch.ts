@@ -70,7 +70,7 @@ export class ActivityWatchClient {
   }
 
   async sendEvent(
-    data: EditorActivityData,
+    data: EditorActivityData | Record<string, string>,
     timestamp: Date,
     durationSeconds: number,
   ): Promise<boolean> {

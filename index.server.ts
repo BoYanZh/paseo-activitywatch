@@ -1,3 +1,4 @@
+import { watchFocus } from "./server/focus";
 import path from "node:path";
 import type { PaseoApi } from "@getpaseo/client";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
@@ -110,6 +111,7 @@ export default function contribute(server: PluginServerContext) {
   }
 
   const cleanups = [
+    watchFocus(server),
     server.addHook("agent.turn.before", async ({ agent }) => {
       if (disposed || agent.background) return;
       activeTurns.set(agent.id, { startedAtMs: Date.now() });

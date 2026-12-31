@@ -1,8 +1,9 @@
-import type { PaseoApi } from "@getpaseo/client";
-import type { PluginServerContext } from "@getpaseo/plugin/server";
+import type { PluginHookContext, PluginServerContext } from "@getpaseo/plugin/server";
 import { focus } from "../shared/focus";
 import { ActivityWatchClient } from "./activitywatch";
 import { identify, intervals, end, type Directory, type Row } from "./match";
+
+type PaseoApi = PluginHookContext["paseo"];
 
 async function directory(api: PaseoApi) {
   const { self, hosts } = await api.hosts.list();

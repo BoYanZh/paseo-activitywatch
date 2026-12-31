@@ -1,13 +1,14 @@
 import { watchFocus } from "./server/focus";
 import path from "node:path";
-import type { PaseoApi } from "@getpaseo/client";
-import type { PluginServerContext } from "@getpaseo/plugin/server";
+import type { PluginHookContext, PluginServerContext } from "@getpaseo/plugin/server";
 import { ActivityWatchClient, type EditorActivityData } from "./server/activitywatch";
 import {
   clearLanguageCache,
   detectWorkspaceLanguage,
   extractLatestFileFromTimeline,
 } from "./server/language";
+
+type PaseoApi = PluginHookContext["paseo"];
 
 const METADATA_CACHE_TTL_MS = 60_000;
 
